@@ -4,13 +4,79 @@ on:
   workflow_call:
     inputs:
       node-versions:
-        description: 'Node versions to test'
+        description: 'JSON list of Node versions for the test matrix'
         required: false
         type: string
         default: '[22, 23]'
+      os:
+        description: 'JSON list of runners for the test matrix'
+        required: false
+        type: string
+        default: '["ubuntu-latest", "windows-latest"]'
+      pnpm-version:
+        description: 'pnpm version used by every job'
+        required: false
+        type: string
+        default: '10.x'
+      install-flags:
+        description: 'Extra flags for pnpm install, for example --frozen-lockfile'
+        required: false
+        type: string
+        default: ''
+      type-check-command:
+        description: 'Type check command. An empty string skips the step'
+        required: false
+        type: string
+        default: 'pnpm type-check'
+      lint-command:
+        description: 'Lint command. An empty string skips the step'
+        required: false
+        type: string
+        default: 'pnpm lint'
+      test-command:
+        description: 'Command run in every cell of the test matrix'
+        required: false
+        type: string
+        default: 'pnpm test'
+      coverage-command:
+        description: 'Command that writes the coverage reports'
+        required: false
+        type: string
+        default: 'pnpm test:coverage'
+      coverage-node-version:
+        description: 'Node version for the coverage job'
+        required: false
+        type: string
+        default: '22'
+      skip-matrix-on-main:
+        description: 'Skip the test matrix on the main branch, where only coverage runs'
+        required: false
+        type: boolean
+        default: true
+      codecov-upload:
+        description: 'When to upload coverage: main-and-pr (pull requests and pushes to main), always, or never'
+        required: false
+        type: string
+        default: 'main-and-pr'
+      codecov-flags:
+        description: 'Comma separated Codecov flags for the upload'
+        required: false
+        type: string
+        default: ''
+      codecov-fail-on-error:
+        description: 'Fail the coverage job when the Codecov upload fails'
+        required: false
+        type: boolean
+        default: false
+      timeout-minutes:
+        description: 'Time limit for each job'
+        required: false
+        type: number
+        default: 30
     secrets:
       CODECOV_TOKEN:
-        required: true
+        description: 'Codecov upload token. Without it the upload is skipped with a notice'
+        required: false
 
 permissions:
   actions: read
@@ -19,67 +85,97 @@ permissions:
 jobs:
   pre-test:
     runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Setup
         uses: itsferdiardiansa/ci-toolbox/actions/setup-node@v1.0.0
+        with:
+          pnpm-version: ${{ inputs.pnpm-version }}
+          extra-flags: ${{ inputs.install-flags }}
 
       - name: Type check
-        run: pnpm type-check
+        if: inputs.type-check-command != ''
+        run: ${{ inputs.type-check-command }}
+
       - name: Lint
-        run: pnpm lint
+        if: inputs.lint-command != ''
+        run: ${{ inputs.lint-command }}
 
   test:
     runs-on: ${{ matrix.os }}
     needs: [pre-test]
-    if: github.ref != 'refs/heads/main'
+    if: ${{ !inputs.skip-matrix-on-main || github.ref != 'refs/heads/main' }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ fromJson(inputs.os) }}
         nodeVersion: ${{ fromJson(inputs.node-versions) }}
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Setup
         uses: itsferdiardiansa/ci-toolbox/actions/setup-node@v1.0.0
         with:
           node-version: ${{ matrix.nodeVersion }}
-      
+          pnpm-version: ${{ inputs.pnpm-version }}
+          extra-flags: ${{ inputs.install-flags }}
+
       - name: Test
-        run: pnpm test
-  
+        run: ${{ inputs.test-command }}
+
   publish-coverage:
     runs-on: ubuntu-latest
     needs: [pre-test, test]
     if: always() && needs.pre-test.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'skipped')
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    env:
+      HAS_CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN != '' }}
+      WANTS_UPLOAD: ${{ inputs.codecov-upload == 'always' || (inputs.codecov-upload == 'main-and-pr' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))) }}
     steps:
       - uses: actions/checkout@v4
-      
+
       - name: Setup
         uses: itsferdiardiansa/ci-toolbox/actions/setup-node@v1.0.0
         with:
-          node-version: 22
-      
+          node-version: ${{ inputs.coverage-node-version }}
+          pnpm-version: ${{ inputs.pnpm-version }}
+          extra-flags: ${{ inputs.install-flags }}
+
       - name: Test with Coverage
-        run: pnpm test:coverage
+        run: ${{ inputs.coverage-command }}
+
       - name: Upload coverage to Codecov
-        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-        uses: codecov/codecov-action@v4
+        if: env.WANTS_UPLOAD == 'true' && env.HAS_CODECOV_TOKEN == 'true'
+        uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
+          flags: ${{ inputs.codecov-flags }}
+          fail_ci_if_error: ${{ inputs.codecov-fail-on-error }}
+
+      - name: Explain a skipped upload
+        if: env.WANTS_UPLOAD == 'true' && env.HAS_CODECOV_TOKEN != 'true'
+        run: echo "::notice::Coverage was not uploaded because no CODECOV_TOKEN secret was passed."
 
   done:
     runs-on: ubuntu-latest
     if: always()
-    needs: [test, publish-coverage]
+    needs: [pre-test, test, publish-coverage]
     steps:
       - name: Report final status
+        env:
+          PRE_TEST_RESULT: ${{ needs.pre-test.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          COVERAGE_RESULT: ${{ needs.publish-coverage.result }}
         run: |
-          echo "Test job result: ${{ needs.test.result }}"
-          echo "Publish coverage job result: ${{ needs.publish-coverage.result }}"
-          if [ "${{ needs.test.result }}" = "failure" ] || [ "${{ needs.publish-coverage.result }}" = "failure" ]; then
-            echo "One or more jobs failed."
-            exit 1
-          fi
+          echo "Type check and lint: $PRE_TEST_RESULT"
+          echo "Test matrix: $TEST_RESULT"
+          echo "Coverage: $COVERAGE_RESULT"
+          for result in "$PRE_TEST_RESULT" "$TEST_RESULT" "$COVERAGE_RESULT"; do
+            if [ "$result" = "failure" ] || [ "$result" = "cancelled" ]; then
+              echo "One or more jobs did not pass."
+              exit 1
+            fi
+          done

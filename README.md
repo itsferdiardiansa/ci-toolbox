@@ -65,6 +65,45 @@ jobs:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 ```
 
+#### `test.yaml` inputs
+Every input is optional. The defaults match the earlier versions, so existing callers keep working.
+
+| Input | Type | Default | Description |
+| --- | --- | --- | --- |
+| `node-versions` | string (JSON list) | `'[22, 23]'` | Node versions for the test matrix |
+| `os` | string (JSON list) | `'["ubuntu-latest", "windows-latest"]'` | Runners for the test matrix |
+| `pnpm-version` | string | `'10.x'` | pnpm version used by every job |
+| `install-flags` | string | `''` | Extra flags for `pnpm install` |
+| `type-check-command` | string | `'pnpm type-check'` | Type check command. Empty skips the step |
+| `lint-command` | string | `'pnpm lint'` | Lint command. Empty skips the step |
+| `test-command` | string | `'pnpm test'` | Command run in every matrix cell |
+| `coverage-command` | string | `'pnpm test:coverage'` | Command that writes the coverage reports |
+| `coverage-node-version` | string | `'22'` | Node version for the coverage job |
+| `skip-matrix-on-main` | boolean | `true` | Skip the test matrix on `main`, where only coverage runs |
+| `codecov-upload` | string | `'main-and-pr'` | `main-and-pr` (pull requests and pushes to `main`), `always` or `never` |
+| `codecov-flags` | string | `''` | Comma separated Codecov flags |
+| `codecov-fail-on-error` | boolean | `false` | Fail the coverage job when the upload fails |
+| `timeout-minutes` | number | `30` | Time limit for each job |
+
+| Secret | Required | Description |
+| --- | --- | --- |
+| `CODECOV_TOKEN` | no | Codecov upload token. Without it the upload is skipped with a notice |
+
+Example that uploads coverage from every branch push and tests one Node version on Linux only:
+
+```yaml
+jobs:
+  run-tests:
+    uses: itsferdiardiansa/ci-toolbox/.github/workflows/test.yaml@v1.2.0
+    with:
+      node-versions: '[22]'
+      os: '["ubuntu-latest"]'
+      codecov-upload: always
+      codecov-flags: unittests
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+```
+
 **IMPORTANT:** Always use a specific Git tag (e.g., `@v1.0.0`) instead of `@main`. This "version pinning" ensures that updates to the toolbox don't unexpectedly break your project's CI.
 
 ### How to Update This Toolbox (Contributing)
@@ -116,7 +155,7 @@ uses: itsferdiardiansa/ci-toolbox/.github/workflows/test.yaml@v1.1.0
 #### Reusable Workflows (/.github/workflows)
 | Workflow | Description |
 | --- | --- |
-| test.yaml | Runs lint, type-check, test (matrix), and uploads coverage to Codecov. [cite: workflows/test.yaml] |
+| test.yaml | Runs lint, type-check, test (matrix), and uploads coverage to Codecov. Commands, matrix and upload rules are configurable through inputs. [cite: workflows/test.yaml] |
 | versioning.yaml | Checks for changesets and creates/updates a "Version" PR. [cite: workflows/versioning.yaml] |
 | bundle-size.yaml | Calculates the bundle size impact of a PR and posts a comment. [cite: workflows/bundle-size.yaml] |
 
